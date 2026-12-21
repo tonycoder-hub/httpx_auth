@@ -3,18 +3,87 @@ from typing import Generator
 import httpx
 
 
+def _merge_retry(
+    request: httpx.Request,
+    retry: httpx.Request,
+    received: httpx.Request,
+    sent_headers: httpx.Headers,
+) -> httpx.Request:
+    """
+    Apply what an authentication changed on its retry to the request to send.
+
+    The retry may be a new request built from the one that authentication received,
+    so headers and query parameters added by the other authentications are kept.
+    A header set by another retrying authentication is kept as well.
+    """
+    if retry is request:
+        return request
+
+    received_headers = {
+        name.lower(): value for name, value in received.headers.multi_items()
+    }
+    for raw_name, raw_value in retry.headers.raw:
+        name = raw_name.decode().lower()
+        value = raw_value.decode()
+        if received_headers.get(name) == value or value in request.headers.get_list(
+            name
+        ):
+            continue
+        if name in request.headers and name not in sent_headers:
+            request.headers = httpx.Headers(
+                request.headers.raw + [(raw_name, raw_value)]
+            )
+        else:
+            request.headers[raw_name.decode()] = value
+
+    received_params = received.url.params
+    params = request.url.params
+    for key in retry.url.params:
+        values = retry.url.params.get_list(key)
+        if values != received_params.get_list(key) and values != params.get_list(key):
+            params = params.set(key, values[-1])
+    if params != request.url.params:
+        request.url = request.url.copy_with(params=params)
+    return request
+
+
 class _MultiAuth(httpx.Auth):
     """Authentication using multiple authentication methods."""
 
     def __init__(self, *authentication_modes):
         self.authentication_modes = authentication_modes
+        self.requires_request_body = any(
+            mode.requires_request_body for mode in authentication_modes
+        )
+        self.requires_response_body = any(
+            mode.requires_response_body for mode in authentication_modes
+        )
 
     def auth_flow(
         self, request: httpx.Request
     ) -> Generator[httpx.Request, httpx.Response, None]:
+        flows = []
+        received = []
         for authentication_mode in self.authentication_modes:
-            next(authentication_mode.auth_flow(request))
-        yield request
+            received.append(request)
+            flow = authentication_mode.auth_flow(request)
+            request = next(flow)
+            flows.append(flow)
+
+        while True:
+            response = yield request
+            retries = []
+            for index, flow in enumerate(flows):
+                try:
+                    retries.append((index, flow.send(response)))
+                except StopIteration:
+                    pass
+            if not retries:
+                return
+            sent_headers = request.headers.copy()
+            for index, retry in retries:
+                request = _merge_retry(request, retry, received[index], sent_headers)
+                received[index] = retry
 
     def __add__(self, other) -> "_MultiAuth":
         if isinstance(other, _MultiAuth):
