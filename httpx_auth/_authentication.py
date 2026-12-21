@@ -12,9 +12,23 @@ class _MultiAuth(httpx.Auth):
     def auth_flow(
         self, request: httpx.Request
     ) -> Generator[httpx.Request, httpx.Response, None]:
+        flows = []
         for authentication_mode in self.authentication_modes:
-            next(authentication_mode.auth_flow(request))
-        yield request
+            flow = authentication_mode.auth_flow(request)
+            request = next(flow)
+            flows.append(flow)
+
+        while True:
+            response = yield request
+            next_request = None
+            for flow in flows:
+                try:
+                    next_request = flow.send(response)
+                except StopIteration:
+                    pass
+            if next_request is None:
+                return
+            request = next_request
 
     def __add__(self, other) -> "_MultiAuth":
         if isinstance(other, _MultiAuth):

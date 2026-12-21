@@ -6,6 +6,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Multi authentication now sends the request yielded by each combined authentication and forwards responses, so authentication schemes that answer a challenge are applied. Fixes [#123](https://github.com/Colin-b/httpx_auth/issues/123).
+
 ## [0.23.1] - 2025-01-07
 ### Fixed
 - Test suite should now run even if port 5000 is used by another process. Thanks to [`commonism`](https://github.com/commonism).
